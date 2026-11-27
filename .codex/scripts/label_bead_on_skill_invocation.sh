@@ -656,14 +656,18 @@ handle_pre() {
 # start writes it again. The second write is the same file with a later time,
 # and the report is written after both.
 handle_agent_start() {
-  local payload="$1" agent_type prompt
+  local payload="$1" agent_type prompt skill
 
   agent_type="$(echo "$payload" | jq -r '.tool_input.subagent_type // empty' 2>/dev/null || true)"
-  [[ "$agent_type" == *"$ACCEPTANCE_AGENT" ]] || quiet_exit
-  classify_skill "$ACCEPTANCE_SKILL" || quiet_exit
+  case "$agent_type" in
+    *"$ACCEPTANCE_AGENT") skill="$ACCEPTANCE_SKILL" ;;
+    *fresh-eyes-reviewer) skill="tadw:review-fresh-eyes" ;;
+    *) quiet_exit ;;
+  esac
+  classify_skill "$skill" || quiet_exit
 
   prompt="$(echo "$payload" | jq -r '.tool_input.prompt // ""' 2>/dev/null || true)"
-  run_label_flow "$ACCEPTANCE_SKILL" "" PreToolUse "$prompt"
+  run_label_flow "$skill" "" "$event" "$prompt"
 }
 
 # ---------------------------------------------------------------------
@@ -896,19 +900,27 @@ handle_stop() {
 # worktree, and log this cause for a run it knows nothing about. A marker
 # with no session line predates that line and is left for the TTL.
 handle_subagent_stop() {
-  local agent_type session branch git_dir
+  local agent_type session branch git_dir bead
   agent_type="$(echo "$payload" | jq -r '.agent_type // empty' 2>/dev/null || true)"
   [[ "$agent_type" == *"$ACCEPTANCE_AGENT" ]] || quiet_exit
   session="$(payload_session)"
   [[ -n "$session" ]] || quiet_exit
 
   init_repo
+  bead=""
+  if [[ "${TADW_HOOK_CLIENT:-}" == "codex" ]]; then
+    bead="$(printf '%s' "$payload" | jq -r '
+      [(.last_assistant_message // "") | scan("(?m)^[*][*]Unit of work:[*][*] ([^[:space:]]+) - ")]
+      | if length == 1 then .[0][0] else empty end
+    ')" || quiet_exit
+    [[ -n "$bead" ]] || quiet_exit
+  fi
   any_marker "$MARKER_DIR" 'accepted__*' || quiet_exit
   branch="$(git branch --show-current 2>/dev/null || true)"
   stop_modules_present SubagentStop "$branch" || quiet_exit
   git_dir="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)"
   act_on_marker_decisions SubagentStop "$branch" \
-    subagent-stop "$MARKER_DIR" "$git_dir" "$session"
+    subagent-stop "$MARKER_DIR" "$git_dir" "$session" ${bead:+"$bead"}
 }
 
 # ---------------------------------------------------------------------
@@ -999,6 +1011,7 @@ event="$(echo "$payload" | jq -r '.hook_event_name // empty' 2>/dev/null || true
 
 case "$event" in
   PreToolUse)       handle_pre "$payload" ;;
+  PostToolUse)      handle_agent_start "$payload" ;;
   UserPromptSubmit) handle_prompt "$payload" ;;
   Stop)             handle_stop ;;
   SubagentStop)     handle_subagent_stop ;;

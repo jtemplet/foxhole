@@ -576,7 +576,9 @@ def execute_registered(spec, name: str) -> None:  # noqa: ANN001, an importlib M
 # ---------------------------------------------------------------------
 
 
-def decide_subagent_stop(marker_dir: Path, places: Places, session: str) -> Iterator[Decision]:
+def decide_subagent_stop(
+    marker_dir: Path, places: Places, session: str, bead: str | None = None
+) -> Iterator[Decision]:
     """The accepted markers this session wrote whose agent finished with no report.
 
     Only this session's markers, since one agent finishing must not clear the
@@ -588,6 +590,8 @@ def decide_subagent_stop(marker_dir: Path, places: Places, session: str) -> Iter
     for path in marker_paths(marker_dir):
         marker = Marker.read(path)
         accepted = path.name.startswith(ACCEPTED_PREFIX)
+        if bead is not None and (marker.bead != bead or path.name != f"{ACCEPTED_PREFIX}{bead}"):
+            continue
         if accepted and finished_without_report(marker, places, session):
             yield withhold_unreported(marker)
 
@@ -735,7 +739,7 @@ def read_marker_text(path: Path) -> str:
 USAGE = (
     "usage: resolve_stop_markers.py stop <marker-dir> <git-dir> <qa-reports-dir> <now> "
     "<head> <repo-root>\n"
-    "       resolve_stop_markers.py subagent-stop <marker-dir> <git-dir> <session>"
+    "       resolve_stop_markers.py subagent-stop <marker-dir> <git-dir> <session> [<bead>]"
 )
 
 
@@ -752,9 +756,9 @@ def parse(argv: list[str]) -> Iterable[Decision] | None:
     if len(argv) == 7 and argv[0] == "stop" and DIGITS.fullmatch(argv[4]):
         places = Places(Path(argv[2]), Path(argv[3]), int(argv[4]), argv[5], Path(argv[6]))
         return decide_stop(Path(argv[1]), places)
-    if len(argv) == 4 and argv[0] == "subagent-stop":
+    if len(argv) in (4, 5) and argv[0] == "subagent-stop":
         places = Places(Path(argv[2]), Path(), 0)
-        return decide_subagent_stop(Path(argv[1]), places, argv[3])
+        return decide_subagent_stop(Path(argv[1]), places, *argv[3:])
     return None
 
 
